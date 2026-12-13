@@ -177,7 +177,7 @@
     var sh = $('#sheet'); sh.hidden = false;
     sh.innerHTML = '<div class="box"><h3>📤 Enviar — ' + esc(nome) + '</h3><p class="sub2">Só vai o que é desta ' + (id === 'total' ? 'visão' : 'empresa') + '. O link abre uma página só com esses números.</p>' +
       '<label>WhatsApp (com DDD)</label><input id="tel" type="tel" inputmode="tel" placeholder="13 99999-0000" value="' + esc(c.tel) + '">' +
-      '<label>E-mail</label><input id="mail" type="email" inputmode="email" placeholder="nome@empresa.com.br" value="' + esc(c.mail) + '">' +
+      '<label>' + (id === 'total' ? 'E-mails dos gestores (separe por vírgula)' : 'E-mail do responsável') + '</label><input id="mail" type="text" inputmode="email" autocapitalize="off" placeholder="' + (id === 'total' ? 'gestor1@usiminas.com, gestor2@usiminas.com' : 'nome@empresa.com.br') + '" value="' + esc(c.mail) + '">' +
       '<label>Mensagem (pode editar)</label><textarea id="msg">' + esc(mensagem(id)) + '</textarea>' +
       '<div class="btns"><button class="btn wa" id="bwa">WhatsApp</button><button class="btn" id="bml">E-mail</button>' +
       '<button class="btn sec" id="bcp">🔗 Copiar link</button><button class="btn sec" id="bsh">Compartilhar…</button></div>' +
@@ -191,7 +191,7 @@
       window.open('https://wa.me/' + d + '?text=' + encodeURIComponent($('#msg').value), '_blank');
     };
     $('#bml').onclick = function () {
-      guarda(); location.href = 'mailto:' + encodeURIComponent($('#mail').value) + '?subject=' + encodeURIComponent('FTE/HHT — ' + nome + ' — ' + mesAno(ADM.ym)) + '&body=' + encodeURIComponent($('#msg').value);
+      guarda(); location.href = 'mailto:' + $('#mail').value.split(/[,;\s]+/).filter(Boolean).map(encodeURIComponent).join(',') + '?subject=' + encodeURIComponent('FTE/HHT — ' + nome + ' — ' + mesAno(ADM.ym)) + '&body=' + encodeURIComponent($('#msg').value);
     };
     $('#bcp').onclick = function () { copiar(link(id)); };
     $('#bsh').onclick = function () { if (navigator.share) navigator.share({ title: 'FTE/HHT — ' + nome, text: $('#msg').value }).catch(function () { }); else copiar($('#msg').value); };
