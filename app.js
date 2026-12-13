@@ -40,6 +40,65 @@
     return fetch('d/' + nome + '.enc?v=' + Date.now(), { cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error('http ' + r.status); return r.json(); });
   }
 
+
+  /* ---------- Face ID / digital (WebAuthn + PRF): a senha fica guardada só no aparelho, cifrada por uma chave que só sai com o rosto ---------- */
+  var FKEY = 'fte.face';
+  function rnd(n) { return crypto.getRandomValues(new Uint8Array(n)); }
+  function faceSalvo() { try { return JSON.parse(localStorage.getItem(FKEY) || 'null'); } catch (e) { return null; } }
+  function faceSuportado() { return !!(window.PublicKeyCredential && navigator.credentials && window.isSecureContext); }
+  function chavePrf(bytes) { return crypto.subtle.importKey('raw', new Uint8Array(bytes).slice(0, 32), 'AES-GCM', false, ['encrypt', 'decrypt']); }
+  function prfGet(credId, salt) {
+    return navigator.credentials.get({ publicKey: { challenge: rnd(32), allowCredentials: [{ type: 'public-key', id: credId }], userVerification: 'required', timeout: 60000,
+      extensions: { prf: { eval: { first: salt } } } } }).then(function (c) {
+      var r = c.getClientExtensionResults(); return r && r.prf && r.prf.results && r.prf.results.first ? r.prf.results.first : null;
+    });
+  }
+  function ativarFace(pin) {
+    var salt = rnd(32);
+    return navigator.credentials.create({ publicKey: { rp: { name: 'HR for HR' }, user: { id: rnd(16), name: 'hr-for-hr', displayName: 'HR for HR' }, challenge: rnd(32),
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }], timeout: 60000,
+      authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'preferred', userVerification: 'required' },
+      extensions: { prf: { eval: { first: salt } } } } }).then(function (c) {
+      var id = new Uint8Array(c.rawId), r = c.getClientExtensionResults();
+      var first = r && r.prf && r.prf.results && r.prf.results.first;
+      if (first) return { id: id, out: first };
+      if (r && r.prf && r.prf.enabled === false) throw new Error('sem-prf');
+      return prfGet(id, salt).then(function (o) { if (!o) throw new Error('sem-prf'); return { id: id, out: o }; });
+    }).then(function (x) {
+      return chavePrf(x.out).then(function (k) { var iv = rnd(12); return crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, k, new TextEncoder().encode(pin)).then(function (ct) {
+        localStorage.setItem(FKEY, JSON.stringify({ id: b64e(x.id), salt: b64e(salt), iv: b64e(iv), ct: b64e(new Uint8Array(ct)) })); }); });
+    });
+  }
+  function senhaPeloRosto() {
+    var f = faceSalvo(); if (!f) return Promise.reject(new Error('sem'));
+    return prfGet(b64d(f.id), b64d(f.salt)).then(function (o) { if (!o) throw new Error('sem-prf'); return chavePrf(o); })
+      .then(function (k) { return crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64d(f.iv) }, k, b64d(f.ct)); })
+      .then(function (b) { return new TextDecoder().decode(b); });
+  }
+  function entrarComSenha(pin, lembrar) {
+    return baixar('admin').then(function (f) {
+      return kekDoPin(pin, f).then(function (kek) {
+        return abrir(f, kek).then(function (d) {
+          KEK = kek; if (lembrar) { try { localStorage.setItem('fte.kek', b64e(kek)); } catch (e) { } }
+          ADM = d; return d;
+        });
+      });
+    });
+  }
+  function oferecerFace(pin) {
+    if (!faceSuportado() || faceSalvo()) return;
+    try { if (localStorage.getItem('fte.face.nao')) return; } catch (e) { }
+    var sh = $('#sheet'); sh.hidden = false;
+    sh.innerHTML = '<div class="box"><h3>🔐 Abrir com Face ID?</h3><p class="sub2">Da próxima vez o app abre com o seu rosto (ou digital), sem digitar a senha. A senha fica guardada só neste aparelho, trancada pelo Face ID.</p>' +
+      '<div class="btns"><button class="btn" id="fsim">Ativar Face ID</button><button class="btn sec" id="fnao">Agora não</button></div></div>';
+    var fecha = function () { sh.hidden = true; sh.innerHTML = ''; };
+    $('#fnao').onclick = function () { try { localStorage.setItem('fte.face.nao', '1'); } catch (e) { } fecha(); };
+    $('#fsim').onclick = function () {
+      ativarFace(pin).then(function () { try { localStorage.removeItem('fte.kek'); } catch (x) { } fecha(); toast('Face ID ativado ✔'); })
+        .catch(function (e) { fecha(); toast(e && e.message === 'sem-prf' ? 'Este iPhone ainda não permite (precisa iOS 18 ou mais novo)' : 'Face ID não ativado'); });
+    };
+  }
+
   /* ---------- roteamento ---------- */
   function rota() { return location.hash.replace(/^#\/?/, '').split('/'); }
   function iniciar() {
@@ -54,26 +113,30 @@
   /* ---------- ADMIN ---------- */
   function telaPin(msg) {
     top.hidden = true; $('#banner').hidden = true;
-    app.innerHTML = '<div class="pin"><div style="font-size:42px">📊</div><h1>FTE / HHT</h1><p class="nota">Acesso restrito</p>' +
+    var temFace = faceSalvo() && faceSuportado();
+    app.innerHTML = '<div class="pin"><img src="apple-touch-icon-v2.png" alt="" style="width:84px;height:84px;border-radius:20px"><h1>HR for HR</h1><p class="nota">Acesso restrito</p>' +
+      (temFace ? '<button class="btn full" id="face" style="margin-bottom:14px">🙂 Entrar com Face ID</button><p class="nota">ou use a senha</p>' : '') +
       '<input id="pin" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Senha" aria-label="Senha">' +
       '<div class="erro" id="erro">' + (msg || '') + '</div>' +
       '<label><input type="checkbox" id="lembrar" checked> Lembrar neste aparelho</label>' +
-      '<button class="btn full" id="entrar">Entrar</button></div>';
+      '<button class="btn full' + (temFace ? ' sec' : '') + '" id="entrar">Entrar</button></div>';
+    var erro = function (e) { telaPin(e && e.name === 'OperationError' ? 'Senha incorreta' : 'Sem conexão ou arquivo não encontrado'); };
     var go = function () {
       var pin = $('#pin').value; if (!pin) return;
       $('#entrar').textContent = 'Abrindo…';
-      baixar('admin').then(function (f) {
-        return kekDoPin(pin, f).then(function (kek) {
-          return abrir(f, kek).then(function (d) {
-            KEK = kek; if ($('#lembrar').checked) { try { localStorage.setItem('fte.kek', b64e(kek)); } catch (e) { } }
-            ADM = d; mostrarAdmin();
-          });
-        });
-      }).catch(function (e) { telaPin(e && e.name === 'OperationError' ? 'Senha incorreta' : 'Sem conexão ou arquivo não encontrado'); });
+      entrarComSenha(pin, $('#lembrar').checked).then(function () { mostrarAdmin(); oferecerFace(pin); }).catch(erro);
     };
+    if (temFace) $('#face').addEventListener('click', function () {
+      $('#face').textContent = 'Abrindo…';
+      senhaPeloRosto().then(function (pin) { return entrarComSenha(pin, false); }).then(function () { mostrarAdmin(); })
+        .catch(function (e) {
+          if (e && e.name === 'OperationError') { try { localStorage.removeItem(FKEY); } catch (x) { } return telaPin('A senha mudou. Digite a nova e ative o Face ID de novo.'); }
+          telaPin('Face ID cancelado ou indisponível. Use a senha.');
+        });
+    });
     $('#entrar').addEventListener('click', go);
     $('#pin').addEventListener('keydown', function (e) { if (e.key === 'Enter') go(); });
-    setTimeout(function () { var p = $('#pin'); if (p) p.focus(); }, 50);
+    if (!temFace) setTimeout(function () { var p = $('#pin'); if (p) p.focus(); }, 50);
   }
   function carregarAdmin(manual) {
     bR.classList.add('gira');
