@@ -170,12 +170,13 @@
       '<div><div class="l">FTE</div><div class="n">' + nf(t.fte, 1) + '</div><div class="s">meta ' + nf(t.metaFte, 1) + ' · ' + sinal(t.proj / t.meta * 100 - 100) + '</div></div>' +
       '<div><div class="l">HHT</div><div class="n">' + nf(t.proj) + '</div><div class="s">meta ' + nf(t.meta) + '</div></div>' +
       '<div><div class="l">Acima da meta</div><div class="n">' + acima + '<small>/' + ordem.length + '</small></div><div class="s">empresas</div></div></div>' +
-      '<div class="btns"><button class="btn sec" data-s="total">📤 Enviar total (gestor)</button><button class="btn sec" data-t="1">Ver total</button></div></section>' +
+      '<div class="btns"><button class="btn sec" data-s="total">📤 Enviar total (gestor)</button><button class="btn sec" data-t="1">Ver total</button></div>' + (ADM.painelChave ? '<button class="btn full" id="todos" style="margin-top:10px">📚 Todos os painéis HR for HR</button>' : '') + '</section>' +
       '<section class="card"><h2>Por empresa · maior % da meta primeiro</h2>' + lista + '</section>' +
       '<p class="rodape">Toque na empresa para ver o detalhe, ou em 📤 para enviar só os números dela.</p>';
     app.querySelectorAll('[data-e]').forEach(function (el) { el.addEventListener('click', function () { location.hash = '#/e/' + el.getAttribute('data-e'); }); });
     app.querySelectorAll('[data-s]').forEach(function (el) { el.addEventListener('click', function () { envio(el.getAttribute('data-s')); }); });
     var vt = app.querySelector('[data-t]'); if (vt) vt.addEventListener('click', function () { telaTotal(); });
+    var tp = $('#todos'); if (tp) tp.addEventListener('click', abrirPaineis);
     window.scrollTo(0, 0);
   }
   function telaTotal() {
@@ -188,6 +189,24 @@
     app.innerHTML = detalhe(e, e.nome, e.contratos) + (admin ? '<div class="btns"><button class="btn wa" id="env">📤 Enviar para ' + esc(e.nome.split(' ')[0]) + '</button><button class="btn sec" id="cp">🔗 Copiar link</button></div>' : '');
     if (admin) { $('#env').addEventListener('click', function () { envio(e.id); }); $('#cp').addEventListener('click', function () { copiar(link(e.id)); }); }
     window.scrollTo(0, 0);
+  }
+
+  /* ---------- todos os painéis (cópia do HR for HR sem nomes, cifrada) ---------- */
+  var PAINEL_URL = null;
+  function abrirPaineis() {
+    var b = $('#todos'); if (b) b.textContent = 'Abrindo… (primeira vez demora um pouco)';
+    var pronto = PAINEL_URL ? Promise.resolve(PAINEL_URL) : baixar('painel').then(function (f) {
+      return crypto.subtle.importKey('raw', b64ud(ADM.painelChave), 'AES-GCM', false, ['decrypt'])
+        .then(function (k) { return crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64d(f.iv) }, k, b64d(f.ct)); });
+    }).then(function (buf) {
+      return new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).blob();
+    }).then(function (bl) { PAINEL_URL = URL.createObjectURL(new Blob([bl], { type: 'text/html' })); return PAINEL_URL; });
+    pronto.then(function (u) {
+      if (b) b.textContent = '📚 Todos os painéis HR for HR';
+      var ov = document.createElement('div'); ov.className = 'paineis';
+      ov.innerHTML = '<button class="fechar" aria-label="Voltar">‹ FTE</button><iframe src="' + u + '" title="Painéis HR for HR"></iframe>';
+      document.body.appendChild(ov); ov.querySelector('.fechar').onclick = function () { ov.remove(); };
+    }).catch(function () { if (b) b.textContent = '📚 Todos os painéis HR for HR'; toast('Não consegui abrir os painéis. Verifique a conexão.'); });
   }
 
   /* ---------- detalhe (serve para admin e para quem recebe o link) ---------- */
