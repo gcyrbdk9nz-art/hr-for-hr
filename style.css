@@ -50,3 +50,6 @@ svg.chart{width:100%;height:auto;display:block}svg.chart text{fill:var(--mut);fo
 .vazio{text-align:center;color:var(--mut);padding:40px 10px}
 .rodape{text-align:center;font-size:11px;color:var(--mut);padding:6px 0 24px}
 [hidden]{display:none!important}
+
+.cinza{--c:var(--mut)}
+.luz.cinza{background:var(--mut)}

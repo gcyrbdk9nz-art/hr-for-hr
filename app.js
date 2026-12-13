@@ -11,14 +11,14 @@
 
   /* ---------- utilidades ---------- */
   function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
-  function nf(v, d) { return Number(v).toLocaleString('pt-BR', { minimumFractionDigits: d || 0, maximumFractionDigits: d || 0 }); }
+  function nf(v, d) { if (v == null || v === '' || isNaN(v)) return '–'; return Number(v).toLocaleString('pt-BR', { minimumFractionDigits: d || 0, maximumFractionDigits: d || 0 }); }
   function sinal(v) { return (v > 0 ? '+' : '') + nf(v, 1) + '%'; }
   function toast(t) { var e = $('#toast'); e.textContent = t; e.hidden = false; clearTimeout(toast._t); toast._t = setTimeout(function () { e.hidden = true; }, 2400); }
   function b64d(s) { var b = atob(s), u = new Uint8Array(b.length); for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
   function b64ud(s) { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; return b64d(s); }
   function b64e(u) { var s = ''; for (var i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s); }
-  function cor(st) { return st === 'estouro' ? 'vermelho' : st === 'atenção' ? 'amarelo' : 'verde'; }
-  function stTxt(st) { return st === 'estouro' ? 'acima da meta' : st === 'atenção' ? 'atenção' : 'dentro da meta'; }
+  function cor(st) { return st === 'estouro' ? 'vermelho' : st === 'atenção' ? 'amarelo' : st === 'dentro' ? 'verde' : 'cinza'; }
+  function stTxt(st) { return st === 'estouro' ? 'acima da meta' : st === 'atenção' ? 'atenção' : st === 'dentro' ? 'dentro da meta' : (st || 'sem meta'); }
   function dtBR(iso) { return iso.slice(8, 10) + '/' + iso.slice(5, 7); }
   function mesAno(ym) { return MES[+ym.slice(5, 7) - 1] + '/' + ym.slice(0, 4); }
   function atualizadoTxt(d) { var x = new Date(d.atualizadoEm); return 'Posição até ' + dtBR(d.corte) + ' · atualizado ' + x.toLocaleDateString('pt-BR') + ' ' + x.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); }
@@ -95,7 +95,7 @@
 
   function telaHome() {
     var t = ADM.total; elT.textContent = '📊 FTE / HHT'; elS.textContent = atualizadoTxt(ADM); bV.hidden = true;
-    var ordem = ADM.empresas.slice().sort(function (a, b) { return b.pct - a.pct; });
+    var ordem = ADM.empresas.slice().sort(function (a, b) { return (b.pct == null ? -1 : b.pct) - (a.pct == null ? -1 : a.pct); });
     var acima = ordem.filter(function (e) { return e.status === 'estouro'; }).length;
     var lista = ordem.map(function (e) {
       return '<div class="emp ' + cor(e.status) + '"><div class="en nm" data-e="' + e.id + '"><span class="luz ' + cor(e.status) + '"></span><span class="t">' + esc(e.nome) + '</span></div>' +
@@ -129,13 +129,13 @@
 
   /* ---------- detalhe (serve para admin e para quem recebe o link) ---------- */
   function detalhe(o, nome, contratos) {
-    var luz = cor(o.status), margem = o.meta - o.proj;
+    var luz = cor(o.status), margem = o.meta == null ? null : o.meta - o.proj;
     var h = '<div class="kpis">' +
       '<div class="card kpi"><div class="l">FTE projetado</div><div class="n">' + nf(o.fte, 1) + '</div><div class="s">meta ' + nf(o.metaFte, 1) + '</div></div>' +
       '<div class="card kpi"><div class="l">HHT projetado</div><div class="n">' + nf(o.proj) + '</div><div class="s">meta ' + nf(o.meta) + '</div></div>' +
       '<div class="card kpi ' + luz + '"><div class="l">% da meta</div><div class="n" style="color:var(--c)">' + nf(o.pct, 1) + '%</div><div class="s"><span class="luz ' + luz + '"></span> ' + stTxt(o.status) + '</div></div></div>' +
       '<section class="card"><h2>Situação</h2><p class="nota">Realizado até agora: <b>' + nf(o.real) + ' HHT</b>. Projeção para o fim do mês: <b>' + nf(o.proj) + ' HHT</b> (' + nf(o.fte, 1) + ' FTE) para uma meta de ' + nf(o.meta) + ' HHT. ' +
-      (margem < 0 ? 'Projeção <b>' + nf(-margem) + ' HHT acima</b> da meta (≈ ' + nf(-margem / (ADM ? ADM.fteH : VIEW.fteH), 1) + ' FTE).' : 'Folga de <b>' + nf(margem) + ' HHT</b> até a meta.') + '</p></section>' +
+      (margem == null ? 'Sem meta cadastrada.' : margem < 0 ? 'Projeção <b>' + nf(-margem) + ' HHT acima</b> da meta (≈ ' + nf(-margem / (ADM ? ADM.fteH : VIEW.fteH), 1) + ' FTE).' : 'Folga de <b>' + nf(margem) + ' HHT</b> até a meta.') + '</p></section>' +
       '<section class="card"><h2>HHT por dia · mês</h2>' + grafico(o.diario) + '<div class="leg"><span><b></b>realizado</span><span><i></i>esperado</span></div></section>';
     if (contratos && contratos.length > 1) {
       h += '<section class="card"><h2>Contratos</h2>' + contratos.map(function (c) {
@@ -164,7 +164,7 @@
   function mensagem(id) {
     var o = id === 'total' ? ADM.total : ADM.empresas.filter(function (x) { return x.id === id; })[0];
     var nome = id === 'total' ? 'Resumo geral' : o.nome;
-    var margem = o.meta - o.proj;
+    var margem = o.meta == null ? 0 : o.meta - o.proj;
     return 'Olá! Segue o acompanhamento de FTE/HHT — ' + nome + ' — ' + mesAno(ADM.ym) + ' (posição até ' + dtBR(ADM.corte) + ').\n\n' +
       '• FTE projetado: ' + nf(o.fte, 1) + ' (meta ' + nf(o.metaFte, 1) + ')\n' +
       '• HHT projetado: ' + nf(o.proj) + ' (meta ' + nf(o.meta) + ') — ' + nf(o.pct, 1) + '% da meta\n' +
@@ -212,7 +212,7 @@
       if (d.tipo === 'empresa') { elT.textContent = d.empresa.nome; app.innerHTML = detalhe(d.empresa, d.empresa.nome, d.empresa.contratos) + '<p class="rodape">FTE/HHT · ' + mesAno(d.ym) + '</p>'; }
       else {
         elT.textContent = 'FTE / HHT · Total';
-        var ord = d.empresas.slice().sort(function (a, b) { return b.pct - a.pct; });
+        var ord = d.empresas.slice().sort(function (a, b) { return (b.pct == null ? -1 : b.pct) - (a.pct == null ? -1 : a.pct); });
         app.innerHTML = detalhe(d.total, 'Total', null) + '<section class="card"><h2>Por empresa</h2>' + ord.map(function (e) {
           return '<div class="emp ' + cor(e.status) + '"><div class="en"><span class="luz ' + cor(e.status) + '"></span><span class="t">' + esc(e.nome) + '</span></div><div class="ed">' + nf(e.pct, 1) + '%</div><span></span>' +
             '<div class="ev">FTE <b>' + nf(e.fte, 1) + '</b>/' + nf(e.metaFte, 1) + ' · HHT ' + nf(e.proj) + '/' + nf(e.meta) + '</div></div>';
