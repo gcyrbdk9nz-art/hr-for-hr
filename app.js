@@ -55,7 +55,7 @@
   function telaPin(msg) {
     top.hidden = true; $('#banner').hidden = true;
     app.innerHTML = '<div class="pin"><div style="font-size:42px">📊</div><h1>FTE / HHT</h1><p class="nota">Acesso restrito</p>' +
-      '<input id="pin" type="password" inputmode="numeric" autocomplete="current-password" placeholder="PIN" aria-label="PIN">' +
+      '<input id="pin" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Senha" aria-label="Senha">' +
       '<div class="erro" id="erro">' + (msg || '') + '</div>' +
       '<label><input type="checkbox" id="lembrar" checked> Lembrar neste aparelho</label>' +
       '<button class="btn full" id="entrar">Entrar</button></div>';
@@ -69,7 +69,7 @@
             ADM = d; mostrarAdmin();
           });
         });
-      }).catch(function (e) { telaPin(e && e.name === 'OperationError' ? 'PIN incorreto' : 'Sem conexão ou arquivo não encontrado'); });
+      }).catch(function (e) { telaPin(e && e.name === 'OperationError' ? 'Senha incorreta' : 'Sem conexão ou arquivo não encontrado'); });
     };
     $('#entrar').addEventListener('click', go);
     $('#pin').addEventListener('keydown', function (e) { if (e.key === 'Enter') go(); });
@@ -82,7 +82,7 @@
       if (manual) toast(mudou ? 'Dados atualizados ✔' : 'Já está na versão mais recente');
     }).catch(function (e) {
       if (ADM) { toast('Sem conexão — mostrando dados salvos'); return mostrarAdmin(); }
-      try { localStorage.removeItem('fte.kek'); } catch (x) { } KEK = null; telaPin(e && e.name === 'OperationError' ? 'Dados novos exigem o PIN de novo' : 'Sem conexão');
+      try { localStorage.removeItem('fte.kek'); } catch (x) { } KEK = null; telaPin(e && e.name === 'OperationError' ? 'Dados novos exigem a senha de novo' : 'Sem conexão');
     }).then(function () { bR.classList.remove('gira'); });
   }
   function mostrarAdmin() {
