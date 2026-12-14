@@ -1,5 +1,5 @@
 /* Casco do app em cache (abre rápido/offline). Arquivos de dados (d/*.enc) sempre da rede primeiro. */
-var VERSAO = 'fte-v6';
+var VERSAO = 'fte-v8';
 var CASCO = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icon-192-v2.png', 'icon-512-v2.png', 'icon-maskable-512-v2.png', 'apple-touch-icon-v2.png', 'apple-touch-icon.png'];
 self.addEventListener('install', function (e) { e.waitUntil(caches.open(VERSAO).then(function (c) { return c.addAll(CASCO); }).then(function () { return self.skipWaiting(); })); });
 self.addEventListener('activate', function (e) {

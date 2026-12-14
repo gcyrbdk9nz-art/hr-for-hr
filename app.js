@@ -156,114 +156,284 @@
   }
   function link(id) { return location.href.split('#')[0] + '#/v/' + id + '/' + ADM.chaves[id]; }
 
+  /* ---------- ATUALIZAR DADOS (no PC): lê o HR_for_HR.html, calcula como o painel e gera os .enc ---------- */
+  var NOMES_GRUPO = { 'Sodexo': 'Sodexo', 'TopService': 'Top Service', 'Sapore': 'Sapore' };
+  function slugify(s) { return s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''); }
+  function titulo(s) { return s.toLowerCase().replace(/(^|\s)(\S)/g, function (m, a, b) { return a + b.toUpperCase(); }).replace(/\b(Ltda|S\.?a\.?|S\/a|Sa|Me|Eireli|Coop)\b\.?/gi, '').replace(/\s+/g, ' ').trim(); }
+  function montarDados(D) {
+    var r1 = function (x) { return Math.round(x * 10) / 10; };
+    var st = function (pct, real, meta, pend) { return pend ? 'pendente' : real <= 0 ? 'sem movimento' : meta == null ? 'sem meta' : pct >= 100 ? 'estouro' : pct >= 90 ? 'atenção' : 'dentro'; };
+    var grp = function (t) { return (t.grupo && t.grupo !== 'Transporte') ? t.grupo : t.empresa; };
+    var nomeDe = function (g) {
+      if (NOMES_GRUPO[g]) return NOMES_GRUPO[g];
+      var sg = slugify(titulo(g)), p1 = sg.split('-')[0];
+      var ant = (ADM.empresas || []).filter(function (e) { return e.id === sg || e.id.split('-')[0] === p1; })[0];
+      return ant ? ant.nome : titulo(g);
+    };
+    function soma(ts, keys) {
+      var cm = ts.filter(function (t) { return t.meta != null && !t.pend && t.real > 0; });
+      var real = r1(ts.reduce(function (s, t) { return s + (t.real || 0); }, 0)), proj = r1(ts.reduce(function (s, t) { return s + (t.proj || 0); }, 0));
+      var meta = cm.length ? cm.reduce(function (s, t) { return s + t.meta; }, 0) : null, pm = cm.reduce(function (s, t) { return s + t.proj; }, 0), pct = meta ? r1(pm / meta * 100) : null;
+      var fte = ts.reduce(function (s, t) { return s + (t.fte || 0); }, 0), mf = ts.filter(function (t) { return t.metaFte != null; });
+      var diario = null;
+      keys.forEach(function (k) { var s = D.series[k]; if (!s) return; if (!diario) diario = s.map(function (p) { return { d: p.data.slice(8, 10), real: null, esp: 0 }; });
+        s.forEach(function (p, i) { diario[i].esp = r1(diario[i].esp + (p.esp || 0)); if (p.real != null) diario[i].real = r1((diario[i].real || 0) + p.real); }); });
+      if (!diario) diario = D.series.TOTAL.map(function (p) { return { d: p.data.slice(8, 10), real: null, esp: 0 }; });
+      return { real: real, proj: proj, meta: meta, pct: pct, status: st(pct, real, meta, ts.every(function (t) { return t.pend; })), fte: fte, metaFte: mf.length ? mf.reduce(function (s, t) { return s + t.metaFte; }, 0) : null, diario: diario };
+    }
+    var G = {}; D.tab.forEach(function (t) { (G[grp(t)] = G[grp(t)] || []).push(t); });
+    var empresas = Object.keys(G).map(function (g) {
+      var ts = G[g], nome = nomeDe(g), o = soma(ts, ts.map(function (t) { return t.contrato; }));
+      o.id = slugify(nome); o.nome = nome;
+      o.contratos = ts.map(function (t) { return { contrato: t.contrato, objeto: t.objeto, real: t.real, proj: t.proj, meta: t.meta, pct: t.pct, status: t.pend ? 'pendente' : t.status, fte: t.fte, metaFte: t.metaFte }; });
+      return o;
+    });
+    return { ym: D.ym, corte: D.cutoff, fteH: D.fteH, total: soma(D.tab, ['TOTAL']), empresas: empresas };
+  }
+  function lerPainel(arquivo, aviso) {
+    return new Promise(function (ok, falha) {
+      var url = URL.createObjectURL(arquivo), fr = document.createElement('iframe');
+      fr.style.cssText = 'position:fixed;left:-3000px;top:0;width:1280px;height:800px;border:0'; fr.src = url; document.body.appendChild(fr);
+      var ult = '', estavel = 0, t0 = Date.now(), fim = function (e, v) { clearInterval(iv); fr.remove(); URL.revokeObjectURL(url); e ? falha(e) : ok(v); }, aberto = false;
+      var iv = setInterval(function () {
+        try {
+          var w = fr.contentWindow; if (Date.now() - t0 > 90000) return fim(new Error('tempo'));
+          if (!aberto && w.__central && w.__central.openPanel) { w.__central.openPanel('hht'); aberto = true; aviso('Calculando o painel FTE/HHT…'); return; }
+          if (!aberto) return;
+          var fs = w.document.querySelectorAll('iframe');
+          // o painel primeiro mostra os dados embutidos e depois recalcula pela planilha: espera estabilizar
+          for (var i = 0; i < fs.length; i++) { var D = null; try { D = fs[i].contentWindow.eval('typeof D!=="undefined"&&D&&D.tab&&D.series?D:null'); } catch (e) { }
+            if (D) { var sig = D.ym + D.cutoff + D.totProj + D.tab.length;
+              if (sig === ult) estavel++; else { estavel = 0; ult = sig; }
+              if (estavel >= 5 && Date.now() - t0 > 8000) return fim(null, JSON.parse(JSON.stringify({ ym: D.ym, cutoff: D.cutoff, fteH: D.fteH, tab: D.tab, series: D.series })));
+              return; } }
+        } catch (e) { }
+      }, 700);
+    });
+  }
+  // zip simples (sem compressão) para baixar todos os arquivos de uma vez
+  var CRC = (function () { var t = []; for (var n = 0; n < 256; n++) { var c = n; for (var k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  function crc32(u) { var c = 0xFFFFFFFF; for (var i = 0; i < u.length; i++) c = CRC[(c ^ u[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+  function zip(arqs) {
+    var partes = [], cent = [], off = 0, enc = new TextEncoder();
+    arqs.forEach(function (a) {
+      var nome = enc.encode(a.nome), dados = enc.encode(a.texto), crc = crc32(dados), h = new DataView(new ArrayBuffer(30));
+      h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint32(14, crc, true); h.setUint32(18, dados.length, true); h.setUint32(22, dados.length, true); h.setUint16(26, nome.length, true);
+      partes.push(h, nome, dados);
+      var c = new DataView(new ArrayBuffer(46)); c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint32(16, crc, true); c.setUint32(20, dados.length, true); c.setUint32(24, dados.length, true); c.setUint16(28, nome.length, true); c.setUint32(42, off, true);
+      cent.push(c, nome); off += 30 + nome.length + dados.length;
+    });
+    var tam = cent.reduce(function (s, x) { return s + x.byteLength; }, 0), e = new DataView(new ArrayBuffer(22));
+    e.setUint32(0, 0x06054b50, true); e.setUint16(8, arqs.length, true); e.setUint16(10, arqs.length, true); e.setUint32(12, tam, true); e.setUint32(16, off, true);
+    return new Blob(partes.concat(cent, [e]), { type: 'application/zip' });
+  }
+  function cifrar(obj, raw) {
+    var iv = rnd(12);
+    return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt']).then(function (k) { return crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, k, new TextEncoder().encode(JSON.stringify(obj))); })
+      .then(function (ct) { return { v: 1, iv: b64e(iv), ct: b64e(new Uint8Array(ct)) }; });
+  }
+  function telaAtualizar() {
+    var sh = $('#sheet'); sh.hidden = false;
+    sh.innerHTML = '<div class="box"><h3>🔄 Atualizar dados</h3><p class="sub2">Use no computador. Escolha o arquivo <b>HR_for_HR.html</b> mais recente (o mesmo que abre o painel). O app calcula igual ao painel, sem nomes de pessoas, e baixa um .zip com os arquivos cifrados para subir no GitHub.</p>' +
+      '<input type="file" id="arq" accept=".html,text/html"><div class="nota" id="pas" style="margin-top:10px"></div>' +
+      '<div class="btns"><button class="btn" id="ger" disabled>Gerar arquivos</button><button class="btn sec" id="fch">Fechar</button></div></div>';
+    var aviso = function (t) { $('#pas').innerHTML = t; }, arq = null;
+    $('#fch').onclick = function () { sh.hidden = true; sh.innerHTML = ''; };
+    $('#arq').onchange = function (e) { arq = e.target.files[0]; $('#ger').disabled = !arq; aviso(arq ? 'Arquivo: ' + esc(arq.name) : ''); };
+    $('#ger').onclick = function () {
+      $('#ger').disabled = true; aviso('Abrindo o painel… (pode levar até 1 minuto)');
+      lerPainel(arq, aviso).then(function (D) {
+        var novo = montarDados(D), base = { ficticio: false, atualizadoEm: new Date().toISOString(), ym: novo.ym, corte: novo.corte, fteH: novo.fteH };
+        var chaves = {}, arqs = [], p = Promise.resolve();
+        novo.empresas.forEach(function (e) {
+          var raw = ADM.chaves[e.id] ? b64ud(ADM.chaves[e.id]) : rnd(32); chaves[e.id] = ADM.chaves[e.id] || b64e(raw).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+          p = p.then(function () { return cifrar(Object.assign({ tipo: 'empresa', empresa: e }, base), raw).then(function (f) { arqs.push({ nome: e.id + '.enc', texto: JSON.stringify(f) }); }); });
+        });
+        var rawT = b64ud(ADM.chaves.total); chaves.total = ADM.chaves.total;
+        p = p.then(function () { return cifrar(Object.assign({ tipo: 'total', total: novo.total, empresas: novo.empresas.map(function (e) { var c = Object.assign({}, e); delete c.contratos; delete c.diario; return c; }) }, base), rawT); })
+          .then(function (f) { arqs.push({ nome: 'total.enc', texto: JSON.stringify(f) }); return baixar('admin'); })
+          .then(function (atual) {
+            var adm = Object.assign({ tipo: 'admin', total: novo.total, empresas: novo.empresas, chaves: chaves }, base); if (ADM.painelChave) adm.painelChave = ADM.painelChave;
+            return cifrar(adm, KEK).then(function (f) { f.salt = atual.salt; f.iter = atual.iter; arqs.push({ nome: 'admin.enc', texto: JSON.stringify(f) }); });
+          })
+          .then(function () {
+            var a = document.createElement('a'); a.href = URL.createObjectURL(zip(arqs)); a.download = 'hr-for-hr-dados-' + novo.corte + '.zip'; document.body.appendChild(a); a.click(); a.remove();
+            var t = novo.total;
+            aviso('<b>Pronto.</b> Posição até ' + dtBR(novo.corte) + ': HHT projetado ' + nf(t.proj) + ' para meta ' + nf(t.meta) + ' (' + nf(t.pct, 1) + '%), ' + novo.empresas.length + ' empresas.<br>Confira se bate com o painel e suba os arquivos do .zip na pasta <b>d</b> do GitHub.');
+          });
+        return p;
+      }).catch(function (e) { $('#ger').disabled = false; aviso('Não consegui ler o painel (' + esc(e && e.message || e) + '). Confira se é o HR_for_HR.html certo e tente no Chrome ou Edge.'); });
+    };
+  }
+
+  /* ---------- todos os painéis (cópia do HR for HR sem nomes, cifrada) ---------- */
+  var PAINEL_URL = null;
+  function abrirPaineis() {
+    var b = $('#todos'); if (b) b.textContent = 'Abrindo… (primeira vez demora um pouco)';
+    var pronto = PAINEL_URL ? Promise.resolve(PAINEL_URL) : baixar('painel').then(function (f) {
+      return crypto.subtle.importKey('raw', b64ud(ADM.painelChave), 'AES-GCM', false, ['decrypt'])
+        .then(function (k) { return crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64d(f.iv) }, k, b64d(f.ct)); });
+    }).then(function (buf) {
+      return new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).blob();
+    }).then(function (bl) { PAINEL_URL = URL.createObjectURL(new Blob([bl], { type: 'text/html' })); return PAINEL_URL; });
+    pronto.then(function (u) {
+      if (b) b.textContent = '📚 Todos os painéis HR for HR';
+      var ov = document.createElement('div'); ov.className = 'paineis';
+      ov.innerHTML = '<button class="fechar" aria-label="Voltar">‹ FTE</button><iframe src="' + u + '" title="Painéis HR for HR"></iframe>';
+      document.body.appendChild(ov); ov.querySelector('.fechar').onclick = function () { ov.remove(); };
+    }).catch(function () { if (b) b.textContent = '📚 Todos os painéis HR for HR'; toast('Não consegui abrir os painéis. Verifique a conexão.'); });
+  }
+
+  /* ---------- componentes visuais ---------- */
+  var ICO = { estouro: '▲', 'atenção': '●', dentro: '✓' };
+  var CURTO = { estouro: 'acima', 'atenção': 'atenção', dentro: 'dentro' };
+  function pill(st, curto) { var c = cor(st); return '<span class="pill ' + c + '"><i>' + (ICO[st] || '–') + '</i>' + esc(curto ? (CURTO[st] || st) : stTxt(st)) + '</span>'; }
+  // barra de progresso até a meta: trilho até 120%, marca em 100%
+  function bullet(pct, st) {
+    if (pct == null) return '<div class="bul vazia"><span>sem meta</span></div>';
+    var w = Math.max(0, Math.min(pct, 120)) / 120 * 100, m = 100 / 120 * 100;
+    return '<div class="bul" role="img" aria-label="' + nf(pct, 1) + '% da meta"><b class="' + cor(st) + '" style="width:' + w.toFixed(1) + '%"></b><i style="left:' + m.toFixed(1) + '%"></i></div>';
+  }
+  function diasRest(dia) { return dia.filter(function (p) { return p.real == null; }).length; }
+  function compacto(v) { return Math.abs(v) >= 10000 ? nf(v / 1000, 0) + ' mil' : nf(v); }
+  // acumulado do mês: realizado (linha cheia), projeção (tracejada) e meta (referência)
+  function acumulado(o) {
+    var dia = o.diario || [], n = dia.length; if (!n) return '';
+    var ult = -1, acc = 0, real = [], espRest = 0;
+    dia.forEach(function (p, i) { if (p.real != null) { acc += p.real; ult = i; } real.push(p.real != null ? acc : null); if (p.real == null) espRest += p.esp; });
+    var fator = espRest > 0 ? Math.max(0, o.proj - acc) / espRest : 0, proj = [], pa = acc;
+    dia.forEach(function (p, i) { if (i < ult) proj.push(null); else if (i === ult) proj.push(acc); else { pa += p.esp * fator; proj.push(pa); } });
+    if (ult < 0) { pa = 0; proj = dia.map(function (p) { pa += p.esp * fator; return pa; }); }
+    var W = 340, H = 190, L = 34, R = 10, T = 14, B = 22, topo = Math.max(o.proj, o.meta || 0, acc) * 1.08 || 1;
+    var x = function (i) { return L + (W - L - R) * (n === 1 ? 0 : i / (n - 1)); }, y = function (v) { return T + (H - T - B) * (1 - v / topo); };
+    var s = '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" data-tip="acc" role="img" aria-label="HHT acumulado no mês">';
+    [0, .25, .5, .75, 1].forEach(function (f) { var v = topo / 1.08 * f, yy = y(v); s += '<line class="grid" x1="' + L + '" x2="' + (W - R) + '" y1="' + yy.toFixed(1) + '" y2="' + yy.toFixed(1) + '"/><text x="' + (L - 4) + '" y="' + (yy + 3).toFixed(1) + '" text-anchor="end">' + compacto(v) + '</text>'; });
+    if (o.meta) { var ym = y(o.meta); s += '<line class="ref" x1="' + L + '" x2="' + (W - R) + '" y1="' + ym.toFixed(1) + '" y2="' + ym.toFixed(1) + '"/><text class="reft" x="' + (L + 4) + '" y="' + (ym - 4).toFixed(1) + '">meta ' + nf(o.meta) + '</text>'; }
+    var path = function (arr) { var d = '', on = false; arr.forEach(function (v, i) { if (v == null) { on = false; return; } d += (on ? 'L' : 'M') + x(i).toFixed(1) + ',' + y(v).toFixed(1); on = true; }); return d; };
+    s += '<path class="proj" d="' + path(proj) + '"/><path class="real" d="' + path(real) + '"/>';
+    if (ult >= 0) s += '<circle class="dot" cx="' + x(ult).toFixed(1) + '" cy="' + y(acc).toFixed(1) + '" r="4.5"/>';
+    s += '<circle class="dot pj" cx="' + x(n - 1).toFixed(1) + '" cy="' + y(o.proj).toFixed(1) + '" r="4.5"/>';
+    [0, Math.floor((n - 1) / 2), n - 1].forEach(function (i) { s += '<text x="' + x(i).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle">' + dia[i].d + '</text>'; });
+    s += '<line class="cur" x1="0" x2="0" y1="' + T + '" y2="' + (H - B) + '" style="display:none"/><rect class="hit" x="' + L + '" y="0" width="' + (W - L - R) + '" height="' + H + '"/></svg>';
+    var dados = dia.map(function (p, i) { return { d: p.d, r: real[i], p: proj[i] }; });
+    return { svg: s, dados: dados, x0: L, x1: W - R, W: W };
+  }
+  function diario(o) {
+    var dia = o.diario || [], n = dia.length; if (!n) return null;
+    var W = 340, H = 160, L = 34, R = 10, T = 10, B = 22, cw = (W - L - R) / n, bw = Math.min(cw - 2, 24);
+    var topo = Math.max.apply(null, dia.map(function (p) { return Math.max(p.esp, p.real || 0); })) * 1.12 || 1;
+    var y = function (v) { return T + (H - T - B) * (1 - v / topo); };
+    var s = '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" data-tip="dia" role="img" aria-label="HHT por dia">';
+    [0, .5, 1].forEach(function (f) { var v = topo / 1.12 * f, yy = y(v); s += '<line class="grid" x1="' + L + '" x2="' + (W - R) + '" y1="' + yy.toFixed(1) + '" y2="' + yy.toFixed(1) + '"/><text x="' + (L - 4) + '" y="' + (yy + 3).toFixed(1) + '" text-anchor="end">' + compacto(v) + '</text>'; });
+    var pts = [];
+    dia.forEach(function (p, i) {
+      var cx = L + i * cw + cw / 2;
+      if (p.real != null && p.real > 0) { var yy = y(p.real), h = H - B - yy, r = Math.min(4, h, bw / 2); s += '<path class="bar' + (p.real > p.esp * 1.05 ? ' alto' : '') + '" d="M' + (cx - bw / 2).toFixed(1) + ',' + (H - B) + 'V' + (yy + r).toFixed(1) + 'Q' + (cx - bw / 2).toFixed(1) + ',' + yy.toFixed(1) + ' ' + (cx - bw / 2 + r).toFixed(1) + ',' + yy.toFixed(1) + 'H' + (cx + bw / 2 - r).toFixed(1) + 'Q' + (cx + bw / 2).toFixed(1) + ',' + yy.toFixed(1) + ' ' + (cx + bw / 2).toFixed(1) + ',' + (yy + r).toFixed(1) + 'V' + (H - B) + 'Z"/>'; }
+      pts.push(cx.toFixed(1) + ',' + y(p.esp).toFixed(1));
+      if (i % 5 === 0 || i === n - 1) s += '<text x="' + cx.toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle">' + p.d + '</text>';
+    });
+    s += '<polyline class="esp" points="' + pts.join(' ') + '"/><line class="cur" x1="0" x2="0" y1="' + T + '" y2="' + (H - B) + '" style="display:none"/><rect class="hit" x="' + L + '" y="0" width="' + (W - L - R) + '" height="' + H + '"/></svg>';
+    return { svg: s, dados: dia, x0: L, x1: W - R, W: W };
+  }
+  // dica ao tocar/arrastar no gráfico
+  function ligarDicas(raiz, mapa) {
+    var tip = $('#tip'); if (!tip) { tip = document.createElement('div'); tip.id = 'tip'; tip.className = 'tip'; document.body.appendChild(tip); }
+    raiz.querySelectorAll('svg[data-tip]').forEach(function (sv) {
+      var g = mapa[sv.getAttribute('data-tip')]; if (!g) return; var cur = sv.querySelector('.cur'), n = g.dados.length;
+      var mostra = function (ev) {
+        var r = sv.getBoundingClientRect(), px = (ev.touches ? ev.touches[0].clientX : ev.clientX), vx = (px - r.left) / r.width * g.W;
+        var i = Math.round((vx - g.x0) / (g.x1 - g.x0) * (n - (g.tipo === 'dia' ? 0 : 1)) - (g.tipo === 'dia' ? .5 : 0)); i = Math.max(0, Math.min(n - 1, i));
+        var p = g.dados[i], cx = g.tipo === 'dia' ? g.x0 + (i + .5) * (g.x1 - g.x0) / n : g.x0 + (g.x1 - g.x0) * i / (n - 1);
+        cur.setAttribute('x1', cx); cur.setAttribute('x2', cx); cur.style.display = '';
+        tip.innerHTML = g.tipo === 'dia' ? '<b>Dia ' + p.d + '</b><br>Realizado: ' + (p.real == null ? '—' : nf(p.real) + ' h') + '<br>Esperado: ' + nf(p.esp) + ' h'
+          : '<b>Até o dia ' + p.d + '</b><br>' + (p.r != null ? 'Realizado: ' + nf(p.r) + ' h' : 'Projeção: ' + nf(p.p) + ' h');
+        tip.hidden = false; var tx = Math.min(window.innerWidth - tip.offsetWidth - 8, Math.max(8, r.left + cx / g.W * r.width - tip.offsetWidth / 2));
+        tip.style.left = tx + 'px'; tip.style.top = (r.top + window.scrollY - tip.offsetHeight - 6) + 'px';
+      };
+      var some = function () { cur.style.display = 'none'; tip.hidden = true; };
+      sv.addEventListener('pointermove', mostra); sv.addEventListener('pointerdown', mostra); sv.addEventListener('touchmove', mostra, { passive: true });
+      sv.addEventListener('pointerleave', some); sv.addEventListener('touchend', function () { setTimeout(some, 1600); });
+    });
+  }
+  function situacao(o) {
+    var dia = o.diario || [], rest = diasRest(dia), espRest = dia.reduce(function (s, p) { return s + (p.real == null ? p.esp : 0); }, 0);
+    if (o.meta == null) return '<p class="nota">Este contrato não tem meta cadastrada. Projeção do mês: <b>' + nf(o.proj) + ' HHT</b>.</p>';
+    var saldo = o.meta - o.real, fte = ADM ? ADM.fteH : VIEW.fteH, margem = o.meta - o.proj;
+    var h = '<div class="sit"><div><span>Realizado até agora</span><b>' + nf(o.real) + ' h</b></div><div><span>Saldo até a meta</span><b>' + (saldo >= 0 ? nf(saldo) + ' h' : 'meta já passou') + '</b></div><div><span>Dias restantes</span><b>' + rest + '</b></div></div>';
+    if (rest > 0 && espRest > 0) {
+      var ritmo = saldo / espRest * 100;
+      h += '<p class="nota">' + (margem < 0
+        ? 'No ritmo atual, o mês fecha <b>' + nf(-margem) + ' HHT acima</b> da meta (≈ ' + nf(-margem / fte, 1) + ' FTE). Para fechar dentro, os próximos dias precisam usar no máximo <b>' + nf(Math.max(0, ritmo), 0) + '% do esperado</b> (≈ ' + nf(Math.max(0, saldo) / rest) + ' h por dia).'
+        : 'No ritmo atual, sobra uma folga de <b>' + nf(margem) + ' HHT</b> (≈ ' + nf(margem / fte, 1) + ' FTE). Dá para usar até <b>' + nf(ritmo, 0) + '% do esperado</b> nos próximos dias sem passar da meta.') + '</p>';
+    } else h += '<p class="nota">' + (margem < 0 ? 'Fechou <b>' + nf(-margem) + ' HHT acima</b> da meta.' : 'Fechou dentro da meta, com folga de <b>' + nf(margem) + ' HHT</b>.') + '</p>';
+    return h;
+  }
+  function linhaEmpresa(e, admin) {
+    return '<div class="emp2" ' + (admin ? 'data-e="' + e.id + '"' : '') + ' data-st="' + esc(e.status) + '"><div class="l1"><span class="t">' + esc(e.nome) + '</span>' + pill(e.status) + '<span class="pc">' + (e.pct == null ? '' : nf(e.pct, 1) + '%') + '</span></div>' +
+      bullet(e.pct, e.status) + '<div class="l3">HHT ' + nf(e.proj) + ' de ' + nf(e.meta) + ' · FTE ' + nf(e.fte, 1) + ' de ' + nf(e.metaFte, 1) + '</div>' +
+      (admin ? '<button class="go" data-s="' + e.id + '" aria-label="Enviar para ' + esc(e.nome) + '">📤</button>' : '') + '</div>';
+  }
+  function filtros(lista) {
+    var g = [['todas', 'Todas'], ['estouro', 'Acima'], ['atenção', 'Atenção'], ['dentro', 'Dentro'], ['outros', 'Sem meta']];
+    return '<div class="chips" role="tablist">' + g.map(function (x, i) {
+      var q = lista.filter(function (e) { return x[0] === 'todas' || (x[0] === 'outros' ? ['estouro', 'atenção', 'dentro'].indexOf(e.status) < 0 : e.status === x[0]); }).length;
+      return q || i === 0 ? '<button class="chip' + (i ? '' : ' on') + '" data-f="' + x[0] + '">' + x[1] + ' <small>' + q + '</small></button>' : '';
+    }).join('') + '</div>';
+  }
+  function ligarFiltros(raiz) {
+    raiz.querySelectorAll('.chip').forEach(function (c) { c.addEventListener('click', function () {
+      raiz.querySelectorAll('.chip').forEach(function (x) { x.classList.toggle('on', x === c); });
+      var f = c.getAttribute('data-f');
+      raiz.querySelectorAll('.emp2').forEach(function (r) { var st = r.getAttribute('data-st'); r.hidden = !(f === 'todas' || (f === 'outros' ? ['estouro', 'atenção', 'dentro'].indexOf(st) < 0 : st === f)); });
+    }); });
+  }
+  function ordenar(l) { return l.slice().sort(function (a, b) { return (b.pct == null ? -1 : b.pct) - (a.pct == null ? -1 : a.pct); }); }
+
+  /* ---------- telas ---------- */
   function telaHome() {
-    var t = ADM.total; elT.textContent = '📊 FTE / HHT'; elS.textContent = atualizadoTxt(ADM); bV.hidden = true;
-    var ordem = ADM.empresas.slice().sort(function (a, b) { return (b.pct == null ? -1 : b.pct) - (a.pct == null ? -1 : a.pct); });
-    var acima = ordem.filter(function (e) { return e.status === 'estouro'; }).length;
-    var lista = ordem.map(function (e) {
-      return '<div class="emp ' + cor(e.status) + '"><div class="en nm" data-e="' + e.id + '"><span class="luz ' + cor(e.status) + '"></span><span class="t">' + esc(e.nome) + '</span></div>' +
-        '<div class="ed">' + nf(e.pct, 1) + '%</div><button class="go" data-s="' + e.id + '" aria-label="Enviar">📤</button>' +
-        '<div class="ev nm" data-e="' + e.id + '">FTE <b>' + nf(e.fte, 1) + '</b>/' + nf(e.metaFte, 1) + ' · HHT ' + nf(e.proj) + '/' + nf(e.meta) + '</div></div>';
-    }).join('');
-    app.innerHTML =
-      '<section class="card hero"><div class="tt"><b>' + mesAno(ADM.ym) + '</b><span>projeção do mês</span></div><div class="dg">' +
-      '<div><div class="l">FTE</div><div class="n">' + nf(t.fte, 1) + '</div><div class="s">meta ' + nf(t.metaFte, 1) + ' · ' + sinal(t.proj / t.meta * 100 - 100) + '</div></div>' +
-      '<div><div class="l">HHT</div><div class="n">' + nf(t.proj) + '</div><div class="s">meta ' + nf(t.meta) + '</div></div>' +
-      '<div><div class="l">Acima da meta</div><div class="n">' + acima + '<small>/' + ordem.length + '</small></div><div class="s">empresas</div></div></div>' +
-      '<div class="btns"><button class="btn sec" data-s="total">📤 Enviar total (gestor)</button><button class="btn sec" data-t="1">Ver total</button></div></section>' +
-      '<section class="card"><h2>Por empresa · maior % da meta primeiro</h2>' + lista + '</section>' +
-      '<p class="rodape">Toque na empresa para ver o detalhe, ou em 📤 para enviar só os números dela.</p>';
-    app.querySelectorAll('[data-e]').forEach(function (el) { el.addEventListener('click', function () { location.hash = '#/e/' + el.getAttribute('data-e'); }); });
+    var t = ADM.total; elT.textContent = 'HR for HR · FTE / HHT'; elS.textContent = atualizadoTxt(ADM); bV.hidden = true;
+    var ordem = ordenar(ADM.empresas), g = acumulado(t);
+    app.innerHTML = resumo(t, 'Todas as empresas', mesAno(ADM.ym)) +
+      '<section class="card"><h2>HHT acumulado no mês</h2>' + g.svg + legendaAcc() + '</section>' +
+      '<section class="card"><div class="hd"><h2>Empresas</h2><span class="dica">% da meta · traço = 100%</span></div>' + filtros(ordem) + ordem.map(function (e) { return linhaEmpresa(e, true); }).join('') + '</section>' +
+      '<div class="acoes"><button class="btn" data-s="total">📤 Enviar total aos gestores</button>' + (ADM.painelChave ? '<button class="btn sec" id="todos">📚 Todos os painéis HR for HR</button>' : '') + '<button class="btn sec" id="atu">🔄 Atualizar dados (no computador)</button></div>' +
+      '<p class="rodape">Toque numa empresa para ver o detalhe. Toque ou arraste nos gráficos para ver os valores.</p>';
+    g.tipo = 'acc'; ligarDicas(app, { acc: g }); ligarFiltros(app);
+    app.querySelectorAll('.emp2[data-e]').forEach(function (el) { el.addEventListener('click', function (ev) { if (ev.target.closest('.go')) return; location.hash = '#/e/' + el.getAttribute('data-e'); }); });
     app.querySelectorAll('[data-s]').forEach(function (el) { el.addEventListener('click', function () { envio(el.getAttribute('data-s')); }); });
-    var vt = app.querySelector('[data-t]'); if (vt) vt.addEventListener('click', function () { telaTotal(); });
+    var tp = $('#todos'); if (tp) tp.addEventListener('click', abrirPaineis);
+    $('#atu').addEventListener('click', telaAtualizar);
     window.scrollTo(0, 0);
   }
-  function telaTotal() {
-    elT.textContent = 'Total · todas as empresas'; bV.hidden = false; bV.onclick = function () { telaHome(); };
-    app.innerHTML = detalhe(ADM.total, 'Total geral', null) + '<div class="btns"><button class="btn wa" id="envT">📤 Enviar total</button></div>';
-    $('#envT').addEventListener('click', function () { envio('total'); }); window.scrollTo(0, 0);
+  function resumo(o, nome, quando) {
+    return '<section class="card res"><div class="rt"><div><div class="q">' + esc(quando || '') + '</div><div class="nm">' + esc(nome) + '</div></div>' + pill(o.status) + '</div>' +
+      '<div class="big"><div><span>HHT projetado</span><b>' + nf(o.proj) + '</b><small>meta ' + nf(o.meta) + '</small></div><div><span>% da meta</span><b class="' + cor(o.status) + '">' + (o.pct == null ? '–' : nf(o.pct, 1) + '%') + '</b></div><div><span>FTE projetado</span><b>' + nf(o.fte, 1) + '</b><small>meta ' + nf(o.metaFte, 1) + '</small></div></div>' +
+      bullet(o.pct, o.status) + '<div class="esc"><span>0%</span><span style="left:' + (100 / 1.2).toFixed(1) + '%">100%</span><span style="left:100%">120%</span></div>' + situacao(o) + '</section>';
   }
+  function legendaAcc() { return '<div class="leg"><span><b class="ln"></b>realizado</span><span><b class="ln pj"></b>projeção</span><span><b class="ln rf"></b>meta</span></div>'; }
+  function telaTotal() { location.hash = '#/'; }
   function telaEmpresa(e, admin) {
     elT.textContent = e.nome; bV.hidden = !admin; bV.onclick = function () { location.hash = '#/'; };
-    app.innerHTML = detalhe(e, e.nome, e.contratos) + (admin ? '<div class="btns"><button class="btn wa" id="env">📤 Enviar para ' + esc(e.nome.split(' ')[0]) + '</button><button class="btn sec" id="cp">🔗 Copiar link</button></div>' : '');
+    app.innerHTML = detalhe(e, e.nome, e.contratos) + (admin ? '<div class="acoes"><button class="btn" id="env">📤 Enviar para o responsável</button><button class="btn sec" id="cp">🔗 Copiar link</button></div>' : '');
+    ligarDetalhe(e);
     if (admin) { $('#env').addEventListener('click', function () { envio(e.id); }); $('#cp').addEventListener('click', function () { copiar(link(e.id)); }); }
     window.scrollTo(0, 0);
   }
-
-  /* ---------- detalhe (serve para admin e para quem recebe o link) ---------- */
+  var _graf = {};
   function detalhe(o, nome, contratos) {
-    var luz = cor(o.status), margem = o.meta == null ? null : o.meta - o.proj;
-    var h = '<div class="kpis">' +
-      '<div class="card kpi"><div class="l">FTE projetado</div><div class="n">' + nf(o.fte, 1) + '</div><div class="s">meta ' + nf(o.metaFte, 1) + '</div></div>' +
-      '<div class="card kpi"><div class="l">HHT projetado</div><div class="n">' + nf(o.proj) + '</div><div class="s">meta ' + nf(o.meta) + '</div></div>' +
-      '<div class="card kpi ' + luz + '"><div class="l">% da meta</div><div class="n" style="color:var(--c)">' + nf(o.pct, 1) + '%</div><div class="s"><span class="luz ' + luz + '"></span> ' + stTxt(o.status) + '</div></div></div>' +
-      '<section class="card"><h2>Situação</h2><p class="nota">Realizado até agora: <b>' + nf(o.real) + ' HHT</b>. Projeção para o fim do mês: <b>' + nf(o.proj) + ' HHT</b> (' + nf(o.fte, 1) + ' FTE) para uma meta de ' + nf(o.meta) + ' HHT. ' +
-      (margem == null ? 'Sem meta cadastrada.' : margem < 0 ? 'Projeção <b>' + nf(-margem) + ' HHT acima</b> da meta (≈ ' + nf(-margem / (ADM ? ADM.fteH : VIEW.fteH), 1) + ' FTE).' : 'Folga de <b>' + nf(margem) + ' HHT</b> até a meta.') + '</p></section>' +
-      '<section class="card"><h2>HHT por dia · mês</h2>' + grafico(o.diario) + '<div class="leg"><span><b></b>realizado</span><span><i></i>esperado</span></div></section>';
-    if (contratos && contratos.length > 1) {
+    var a = acumulado(o), d = diario(o); a.tipo = 'acc'; if (d) d.tipo = 'dia'; _graf = { acc: a, dia: d };
+    var h = resumo(o, nome, mesAno((ADM || VIEW).ym)) +
+      '<section class="card"><h2>HHT acumulado no mês</h2>' + a.svg + legendaAcc() + '</section>' +
+      (d ? '<section class="card"><h2>HHT por dia</h2>' + d.svg + '<div class="leg"><span><b class="sq"></b>realizado</span><span><b class="sq alto"></b>acima do esperado (+5%)</span><span><b class="ln es"></b>esperado</span></div></section>' : '');
+    if (contratos && contratos.length) {
       h += '<section class="card"><h2>Contratos</h2>' + contratos.map(function (c) {
-        return '<div class="ct ' + cor(c.status) + '"><div><b>' + esc(c.objeto || c.contrato) + '</b><div class="m">' + esc(c.contrato) + ' · HHT ' + nf(c.proj) + '/' + nf(c.meta) + ' · FTE ' + nf(c.fte, 1) + '/' + nf(c.metaFte, 1) + '</div></div><div class="p">' + nf(c.pct, 1) + '%</div></div>';
+        return '<div class="emp2"><div class="l1"><span class="t">' + esc(c.objeto || c.contrato) + '</span>' + pill(c.status) + '<span class="pc">' + (c.pct == null ? '' : nf(c.pct, 1) + '%') + '</span></div>' + bullet(c.pct, c.status) +
+          '<div class="l3">' + esc(c.contrato) + ' · HHT ' + nf(c.proj) + ' de ' + nf(c.meta) + ' · FTE ' + nf(c.fte, 1) + ' de ' + nf(c.metaFte, 1) + '</div></div>';
       }).join('') + '</section>';
     }
     return h;
   }
-  function grafico(dia) {
-    var W = 340, H = 170, L = 4, R = 4, T = 10, B = 20, n = dia.length, cw = (W - L - R) / n, bw = cw * 0.66;
-    var topo = Math.max.apply(null, dia.map(function (p) { return Math.max(p.esp, p.real || 0); })) * 1.1 || 1;
-    function y(v) { return T + (H - T - B) * (1 - v / topo); }
-    var s = '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="HHT por dia">', pts = [];
-    dia.forEach(function (p, i) {
-      var x = L + i * cw + (cw - bw) / 2;
-      if (p.real != null) s += '<rect x="' + x.toFixed(1) + '" y="' + y(p.real).toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + (H - B - y(p.real)).toFixed(1) + '" rx="2" fill="#00a651"/>';
-      pts.push((L + i * cw + cw / 2).toFixed(1) + ',' + y(p.esp).toFixed(1));
-      if (i % 5 === 0 || i === n - 1) s += '<text x="' + (L + i * cw + cw / 2).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle">' + p.d + '</text>';
-    });
-    return s + '<polyline points="' + pts.join(' ') + '" fill="none" stroke="var(--mut)" stroke-width="1.4" stroke-dasharray="4 3"/></svg>';
-  }
-
-  /* ---------- envio: WhatsApp / e-mail ---------- */
-  function contatos() { try { return JSON.parse(localStorage.getItem('fte.contatos') || '{}'); } catch (e) { return {}; } }
-  function salvaContato(id, tel, mail) { var c = contatos(); c[id] = { tel: tel, mail: mail }; try { localStorage.setItem('fte.contatos', JSON.stringify(c)); } catch (e) { } }
-  function mensagem(id) {
-    var o = id === 'total' ? ADM.total : ADM.empresas.filter(function (x) { return x.id === id; })[0];
-    var nome = id === 'total' ? 'Resumo geral' : o.nome;
-    var margem = o.meta == null ? 0 : o.meta - o.proj;
-    return 'Olá! Segue o acompanhamento de FTE/HHT — ' + nome + ' — ' + mesAno(ADM.ym) + ' (posição até ' + dtBR(ADM.corte) + ').\n\n' +
-      '• FTE projetado: ' + nf(o.fte, 1) + ' (meta ' + nf(o.metaFte, 1) + ')\n' +
-      '• HHT projetado: ' + nf(o.proj) + ' (meta ' + nf(o.meta) + ') — ' + nf(o.pct, 1) + '% da meta\n' +
-      '• Situação: ' + stTxt(o.status) + (margem < 0 ? ' (' + nf(-margem) + ' HHT acima)' : '') + '\n\n' +
-      'Detalhe dia a dia: ' + link(id);
-  }
-  function envio(id) {
-    var nome = id === 'total' ? 'Total (gestor)' : ADM.empresas.filter(function (x) { return x.id === id; })[0].nome;
-    var c = contatos()[id] || { tel: '', mail: '' };
-    var sh = $('#sheet'); sh.hidden = false;
-    sh.innerHTML = '<div class="box"><h3>📤 Enviar — ' + esc(nome) + '</h3><p class="sub2">Só vai o que é desta ' + (id === 'total' ? 'visão' : 'empresa') + '. O link abre uma página só com esses números.</p>' +
-      '<label>WhatsApp (com DDD)</label><input id="tel" type="tel" inputmode="tel" placeholder="13 99999-0000" value="' + esc(c.tel) + '">' +
-      '<label>' + (id === 'total' ? 'E-mails dos gestores (separe por vírgula)' : 'E-mail do responsável') + '</label><input id="mail" type="text" inputmode="email" autocapitalize="off" placeholder="' + (id === 'total' ? 'gestor1@usiminas.com, gestor2@usiminas.com' : 'nome@empresa.com.br') + '" value="' + esc(c.mail) + '">' +
-      '<label>Mensagem (pode editar)</label><textarea id="msg">' + esc(mensagem(id)) + '</textarea>' +
-      '<div class="btns"><button class="btn wa" id="bwa">WhatsApp</button><button class="btn" id="bml">E-mail</button>' +
-      '<button class="btn sec" id="bcp">🔗 Copiar link</button><button class="btn sec" id="bsh">Compartilhar…</button></div>' +
-      '<button class="btn sec full" id="bfc" style="margin-top:10px">Fechar</button></div>';
-    var fecha = function () { sh.hidden = true; sh.innerHTML = ''; };
-    sh.onclick = function (e) { if (e.target === sh) fecha(); };
-    $('#bfc').onclick = fecha;
-    var guarda = function () { salvaContato(id, $('#tel').value, $('#mail').value); };
-    $('#bwa').onclick = function () {
-      guarda(); var d = $('#tel').value.replace(/\D/g, ''); if (d && d.length <= 11) d = '55' + d;
-      window.open('https://wa.me/' + d + '?text=' + encodeURIComponent($('#msg').value), '_blank');
-    };
-    $('#bml').onclick = function () {
-      guarda(); location.href = 'mailto:' + $('#mail').value.split(/[,;\s]+/).filter(Boolean).map(encodeURIComponent).join(',') + '?subject=' + encodeURIComponent('FTE/HHT — ' + nome + ' — ' + mesAno(ADM.ym)) + '&body=' + encodeURIComponent($('#msg').value);
-    };
-    $('#bcp').onclick = function () { copiar(link(id)); };
-    $('#bsh').onclick = function () { if (navigator.share) navigator.share({ title: 'FTE/HHT — ' + nome, text: $('#msg').value }).catch(function () { }); else copiar($('#msg').value); };
-  }
-  function copiar(t) {
-    var ok = function () { toast('Copiado ✔'); };
-    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(ok, function () { toast('Não consegui copiar'); });
-    else { var a = document.createElement('textarea'); a.value = t; document.body.appendChild(a); a.select(); try { document.execCommand('copy'); ok(); } catch (e) { toast('Não consegui copiar'); } a.remove(); }
-  }
+  function ligarDetalhe() { ligarDicas(app, _graf); }
 
   /* ---------- LINK: o que a empresa (ou o gestor) vê ---------- */
   var VIEW = null;
@@ -272,14 +442,12 @@
     app.innerHTML = '<div class="vazio">Abrindo…</div>';
     baixar(id).then(function (f) { return abrir(f, b64ud(chave)); }).then(function (d) {
       VIEW = d; $('#banner').hidden = !d.ficticio; elS.textContent = atualizadoTxt(d);
-      if (d.tipo === 'empresa') { elT.textContent = d.empresa.nome; app.innerHTML = detalhe(d.empresa, d.empresa.nome, d.empresa.contratos) + '<p class="rodape">FTE/HHT · ' + mesAno(d.ym) + '</p>'; }
+      if (d.tipo === 'empresa') { elT.textContent = d.empresa.nome; app.innerHTML = detalhe(d.empresa, d.empresa.nome, d.empresa.contratos) + '<p class="rodape">HR for HR · FTE/HHT</p>'; ligarDetalhe(); }
       else {
-        elT.textContent = 'FTE / HHT · Total';
-        var ord = d.empresas.slice().sort(function (a, b) { return (b.pct == null ? -1 : b.pct) - (a.pct == null ? -1 : a.pct); });
-        app.innerHTML = detalhe(d.total, 'Total', null) + '<section class="card"><h2>Por empresa</h2>' + ord.map(function (e) {
-          return '<div class="emp ' + cor(e.status) + '"><div class="en"><span class="luz ' + cor(e.status) + '"></span><span class="t">' + esc(e.nome) + '</span></div><div class="ed">' + nf(e.pct, 1) + '%</div><span></span>' +
-            '<div class="ev">FTE <b>' + nf(e.fte, 1) + '</b>/' + nf(e.metaFte, 1) + ' · HHT ' + nf(e.proj) + '/' + nf(e.meta) + '</div></div>';
-        }).join('') + '</section><p class="rodape">FTE/HHT · ' + mesAno(d.ym) + '</p>';
+        elT.textContent = 'FTE / HHT · Total'; var g = acumulado(d.total); g.tipo = 'acc'; var ord = ordenar(d.empresas);
+        app.innerHTML = resumo(d.total, 'Todas as empresas', mesAno(d.ym)) + '<section class="card"><h2>HHT acumulado no mês</h2>' + g.svg + legendaAcc() + '</section>' +
+          '<section class="card"><div class="hd"><h2>Empresas</h2><span class="dica">% da meta · traço = 100%</span></div>' + filtros(ord) + ord.map(function (e) { return linhaEmpresa(e, false); }).join('') + '</section><p class="rodape">HR for HR · FTE/HHT</p>';
+        ligarDicas(app, { acc: g }); ligarFiltros(app);
       }
     }).catch(function () { elT.textContent = 'FTE / HHT'; app.innerHTML = '<div class="vazio">Link inválido ou desatualizado.<br>Peça um novo link a quem enviou.</div>'; });
   }
